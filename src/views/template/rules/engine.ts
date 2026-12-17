@@ -1,5 +1,6 @@
 import type { TemplateToolboxParam } from '../../../types/template'
 import type { RuleBinding, RuleCalculation, RuleMathOperator, RuleMessageContent, RuleOperator, RuleReference, RuleTemplateDraft, RuleTemplatePreview, RuleValueType, TemplateRule, TemplateRuleGroup } from '../../../types/template-rule'
+import { isTextSliceConfig, isTextSliceType, sliceText } from '../textSlice'
 
 export const id = () => crypto.randomUUID()
 export const DEFAULT_DATE_PATTERN = 'yyyy-MM-dd HH:mm:ss'
@@ -59,13 +60,39 @@ export function parseRuleDraft(raw: string, templateId: string, sceneId: string)
   if (raw.length > 2_000_000) throw new Error('草稿文件过大')
   const data: unknown = JSON.parse(raw)
   const ref = (r: unknown): boolean => record(r) && ['param', 'field'].includes(String(r.source)) && typeof r.key === 'string' && Object.hasOwn(typeLabels, String(r.type))
-  const value = (v: unknown): boolean => record(v) && ['literal', 'reference'].includes(String(v.source)) && typeof v.value === 'string' && ref(v.reference)
+  const value = (v: unknown): boolean => record(v) && typeof v.value === 'string' && (
+    (v.source === 'literal' && (v.reference === undefined || ref(v.reference))) ||
+    (v.source === 'reference' && ref(v.reference))
+  )
   const calculation = (c: unknown): boolean => record(c) && typeof c.id === 'string' && Object.hasOwn(mathOperatorLabels, String(c.operator)) && (c.currentSide === undefined || ['left', 'right'].includes(String(c.currentSide))) && value(c.right)
   const group = (g: unknown): boolean => record(g) && ['all', 'any'].includes(String(g.mode)) && Array.isArray(g.rules) && g.rules.length <= 100 && g.rules.every(r => record(r) && typeof r.id === 'string' && ref(r.left) && Object.hasOwn(operatorLabels, String(r.operator)) && value(r.right) && (r.negate === undefined || typeof r.negate === 'boolean') && (r.calculations === undefined || Array.isArray(r.calculations) && r.calculations.length <= 10 && r.calculations.every(calculation)))
-  const content = (c: unknown): boolean => record(c) && typeof c.text === 'string' && c.text.length <= 50000 && Array.isArray(c.bindings) && c.bindings.length <= 200 && c.bindings.every(b => record(b) && typeof b.token === 'string' && typeof b.key === 'string' && typeof b.fallback === 'string' && ['param', 'field', 'list'].includes(String(b.source)) && Object.hasOwn(typeLabels, String(b.type)) && ['plain', 'money', 'date'].includes(String(b.format)) && Number.isInteger(b.decimals) && Number(b.decimals) >= 0 && Number(b.decimals) <= 8 && (b.datePattern === undefined || typeof b.datePattern === 'string' && b.datePattern.length <= 50) && (b.calculations === undefined || Array.isArray(b.calculations) && b.calculations.length <= 10 && b.calculations.every(calculation)))
+  const binding = (b: unknown): boolean =>
+    record(b) &&
+    typeof b.token === 'string' && typeof b.key === 'string' && typeof b.fallback === 'string' &&
+    ['param', 'field', 'list'].includes(String(b.source)) &&
+    Object.hasOwn(typeLabels, String(b.type)) &&
+    ['plain', 'money', 'date', 'text_slice'].includes(String(b.format)) &&
+    ((b.decimals === undefined && b.format !== 'money') ||
+      (typeof b.decimals === 'number' && Number.isInteger(b.decimals) && b.decimals >= 0 && b.decimals <= 8)) &&
+    (b.format !== 'text_slice' || isTextSliceConfig(b.slice)) &&
+    (b.datePattern === undefined || typeof b.datePattern === 'string' && b.datePattern.length <= 50) &&
+    (b.calculations === undefined || Array.isArray(b.calculations) && b.calculations.length <= 10 && b.calculations.every(calculation))
+  const content = (c: unknown): boolean => record(c) && typeof c.text === 'string' && c.text.length <= 50000 && Array.isArray(c.bindings) && c.bindings.length <= 200 && c.bindings.every(binding)
   if (!record(data) || data.editorType !== 'RULE_VERSIONS' || data.schemaVersion !== 1 || data.templateId !== templateId || data.sceneId !== sceneId || !record(data.fallback) || typeof data.fallback.id !== 'string' || typeof data.fallback.name !== 'string' || (data.fallback.action !== undefined && !['SEND', 'SKIP'].includes(String(data.fallback.action))) || !content(data.fallback.content) || !Array.isArray(data.versions) || data.versions.length > 100 || !data.versions.every(v => record(v) && typeof v.id === 'string' && typeof v.name === 'string' && group(v.condition) && content(v.content)) || !Array.isArray(data.lists) || data.lists.length > 100 || !data.lists.every(l => record(l) && ['id', 'name', 'paramId', 'separator', 'prefix', 'suffix'].every(k => typeof l[k] === 'string') && group(l.filter) && content(l.content))) throw new Error('草稿格式无效，或所属模板、场景不匹配')
   const draft = data as unknown as RuleTemplateDraft
   draft.fallback.action ??= 'SEND'
+  for (const group of [...draft.versions.map(v => v.condition), ...draft.lists.map(l => l.filter)]) {
+    for (const rule of group.rules) {
+      rule.right.reference ??= { ...rule.left }
+      for (const step of rule.calculations ?? []) step.right.reference ??= numberReference()
+    }
+  }
+  for (const content of [...draft.versions.map(v => v.content), draft.fallback.content, ...draft.lists.map(l => l.content)]) {
+    for (const binding of content.bindings) {
+      binding.decimals ??= 2
+      for (const step of binding.calculations ?? []) step.right.reference ??= numberReference()
+    }
+  }
   return draft
 }
 
@@ -125,6 +152,10 @@ export function validateDraft(draft: RuleTemplateDraft, params: TemplateToolboxP
       if (b.format === 'date') {
         if (b.type !== 'TIME') errors.push('日期格式需要时间类型')
         if (!(b.datePattern || DEFAULT_DATE_PATTERN).trim()) errors.push('请填写日期格式')
+      }
+      if (b.format === 'text_slice') {
+        if (b.source === 'list' || !isTextSliceType(b.type)) errors.push('截取文本仅支持文本或数值参数及字段')
+        if (!isTextSliceConfig(b.slice)) errors.push('请检查截取方向，起始位置和截取位数须为正整数')
       }
       if (b.calculations?.length) {
         if (b.type !== 'NUMBER') errors.push(`占位符 {{${token}}} 只有数值类型才能进行数学运算`)
@@ -258,6 +289,7 @@ export function previewDraft(draft: RuleTemplateDraft, params: TemplateToolboxPa
       if (isEmpty(calculated)) return b.fallback
       const typed = scalar(calculated, b.type)
       if (b.format === 'money') return Number(typed).toFixed(b.decimals)
+      if (b.format === 'text_slice' && b.slice && typeof typed !== 'boolean') return sliceText(typed, b.slice)
       if (b.format === 'date') {
         const date = new Date(Number(typed)), pad = (v: number) => String(v).padStart(2, '0')
         const values: Record<string, string> = {

@@ -1,4 +1,5 @@
 import * as Blockly from 'blockly'
+import { TEXT_SLICE_BLOCK, TEXT_SLICE_VALUE_PORT } from '../textSlice'
 import { isRuleNode } from './ruleCanvas'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
@@ -19,6 +20,7 @@ interface TemplateNodePort {
   key: string
   direction: PortDirection
   label?: string
+  ratio?: number
 }
 
 const createSvgElement = <K extends keyof SVGElementTagNameMap>(
@@ -30,18 +32,33 @@ const createSvgElement = <K extends keyof SVGElementTagNameMap>(
   return element
 }
 
+const getCompactCardWidth = (block: Blockly.BlockSvg) => {
+  if (block.type !== 'text' && block.type !== 'text_join' && block.type !== TEXT_SLICE_BLOCK) {
+    return undefined
+  }
+  // 原生嵌套积木仍占用卡片宽度，空输入槽可以留在边框之外。
+  if (block.RTL || block.getInputTargetBlock(TEXT_SLICE_VALUE_PORT)) return undefined
+
+  const field = block.getField(block.type === TEXT_SLICE_BLOCK ? 'END_LABEL' : 'TEXT')
+  const fieldRoot = field?.getSvgRoot()
+  if (!field || !fieldRoot || fieldRoot.parentNode !== block.getSvgRoot()) return undefined
+
+  return Blockly.utils.svgMath.getRelativeXY(fieldRoot).x + field.getSize().width + 10
+}
+
 const getBlockSize = (block: Blockly.BlockSvg) => {
   const size = block.getHeightWidth()
+  const compactWidth = getCompactCardWidth(block)
   if (block.type === 'text') {
     return {
-      width: Math.max(250, size.width + 12),
+      width: compactWidth ?? Math.max(112, size.width + 12),
       height: Math.max(46, size.height + 4),
       radius: 14,
     }
   }
 
   return {
-    width: Math.max(112, size.width + 8),
+    width: compactWidth ?? Math.max(112, size.width + 8),
     height: Math.max(34, size.height + 4),
     radius: 9,
   }
@@ -56,7 +73,7 @@ const getBlockPoint = (block: Blockly.BlockSvg, side: PortSide, ratio = 0.5) => 
   }
 }
 
-const getBlockPorts = (block: Blockly.BlockSvg): TemplateNodePort[] => {
+const getBlockPorts = (block: Blockly.BlockSvg, hasSliceScopeLink = false): TemplateNodePort[] => {
   if (isRuleNode(block.type)) return []
   if (block.type === 'text') {
     return [
@@ -220,6 +237,24 @@ const getBlockPorts = (block: Blockly.BlockSvg): TemplateNodePort[] => {
     ]
   }
 
+  if (block.type === TEXT_SLICE_BLOCK) {
+    const ports: TemplateNodePort[] = [
+      {
+        block,
+        side: 'left',
+        key: TEXT_SLICE_VALUE_PORT,
+        direction: 'target',
+        label: '待截取值',
+        ratio: hasSliceScopeLink ? 0.32 : 0.5,
+      },
+      { block, side: 'right', key: 'output', direction: 'source' },
+    ]
+    if (hasSliceScopeLink) {
+      ports.push({ block, side: 'left', key: 'input', direction: 'target', label: '分支 / 循环', ratio: 0.72 })
+    }
+    return ports
+  }
+
   if (block.type === 'controls_forEach') {
     return [
       {
@@ -269,7 +304,19 @@ const getBlockPorts = (block: Blockly.BlockSvg): TemplateNodePort[] => {
   ]
 }
 
-const getPortRatio = (port: Pick<TemplateNodePort, 'block' | 'key'>) => {
+const isScopeOutput = (key: string | undefined) => key === 'then' || key === 'else' || key === 'body'
+
+const getLinkedBlockPorts = (blocks: Blockly.BlockSvg[], links: TemplateNodeLink[]) => {
+  // 仅在图中已有分支或循环连线时保留旧的截取入口。
+  const sliceScopeTargets = new Set(links
+    .filter((link) => (link.targetPort ?? 'input') === 'input' && isScopeOutput(link.sourcePort))
+    .map((link) => link.targetId))
+  return blocks.flatMap((block) => getBlockPorts(block, sliceScopeTargets.has(block.id)))
+}
+
+const getPortRatio = (port: TemplateNodePort) => {
+  if (port.ratio !== undefined) return port.ratio
+
   if (port.block.type === 'controls_if') {
     if (port.key === 'input') {
       return 0.18
@@ -338,6 +385,14 @@ const hasOutputCheck = (block: Blockly.BlockSvg, expected: string) =>
   getOutputChecks(block).includes(expected)
 
 const canConnectPorts = (source: TemplateNodePort, target: TemplateNodePort) => {
+  if (target.block.type === TEXT_SLICE_BLOCK) {
+    if (target.key === TEXT_SLICE_VALUE_PORT) {
+      return source.key === 'output' &&
+        (hasOutputCheck(source.block, 'String') || hasOutputCheck(source.block, 'Number'))
+    }
+    return isScopeOutput(source.key)
+  }
+
   if (target.key === 'condition') {
     return hasOutputCheck(source.block, 'Boolean')
   }
@@ -419,7 +474,9 @@ export class TemplateConnectionOverlay {
     this.lineLayer = createSvgElement('g', 'template-connection-lines')
     this.portLayer = createSvgElement('g', 'template-connection-ports')
     canvas.insertBefore(this.lineLayer, canvas.firstChild)
-    canvas.appendChild(this.portLayer)
+    // 端口放在积木层上方，避免积木选中或拖动归位后盖住端口。
+    const bubbleCanvas = workspace.getBubbleCanvas()
+    bubbleCanvas.insertBefore(this.portLayer, bubbleCanvas.firstChild)
   }
 
   getLinks = () => [...this.links]
@@ -444,8 +501,8 @@ export class TemplateConnectionOverlay {
   }
 
   render() {
-    this.lineLayer.replaceChildren()
-    this.portLayer.replaceChildren()
+    this.lineLayer.textContent = ''
+    this.portLayer.textContent = ''
 
     const defs = createSvgElement('defs', 'template-connection-defs')
     const marker = createSvgElement('marker', 'template-connection-arrow-marker')
@@ -470,7 +527,7 @@ export class TemplateConnectionOverlay {
       (link) => blockById.has(link.sourceId) && blockById.has(link.targetId),
     )
 
-    const ports = blocks.flatMap((block) => getBlockPorts(block))
+    const ports = getLinkedBlockPorts(blocks, this.links)
     const portByKey = new Map(
       ports.map((port) => [`${port.block.id}:${port.direction}:${port.key}`, port]),
     )
@@ -582,12 +639,16 @@ export class TemplateConnectionOverlay {
     this.portLayer.appendChild(port)
 
     if (label) {
+      const title = document.createElementNS(SVG_NS, 'title')
+      title.textContent = label
+      port.appendChild(title)
+
       const text = createSvgElement('text', 'template-connection-port-label')
       text.textContent = label
       text.setAttribute('x', String(side === 'left' ? point.x + 8 : point.x - 8))
       text.setAttribute('y', String(point.y + 4))
       text.setAttribute('text-anchor', side === 'left' ? 'start' : 'end')
-      this.portLayer.appendChild(text)
+      this.lineLayer.appendChild(text)
     }
   }
 
@@ -634,8 +695,7 @@ export class TemplateConnectionOverlay {
     const blocks = this.workspace.getAllBlocks(false) as Blockly.BlockSvg[]
     const blockIds = new Set(blocks.map((block) => block.id))
     const validPorts = new Set(
-      blocks
-        .flatMap((block) => getBlockPorts(block))
+      getLinkedBlockPorts(blocks, links)
         .map((port) => `${port.block.id}:${port.direction}:${port.key}`),
     )
     const normalizedLinks: TemplateNodeLink[] = []

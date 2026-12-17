@@ -7,6 +7,12 @@ export type TemplateQueryStatus = '0' | '1'
 export type TemplateContentStatus = '0' | '1' | '2'
 export type BlocklyWorkspaceState = Record<string, unknown>
 
+export interface TemplateTextSlice {
+  direction: 'LEFT' | 'RIGHT'
+  start: number
+  length: number
+}
+
 export interface TemplateBlocklyDocument {
   schemaVersion: number
   workspace: BlocklyWorkspaceState

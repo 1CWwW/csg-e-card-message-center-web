@@ -1,3 +1,5 @@
+import type { TemplateTextSlice } from './template'
+
 export type RuleValueType = 'STRING' | 'NUMBER' | 'BOOLEAN' | 'TIME' | 'STRING_ARRAY' | 'NUMBER_ARRAY' | 'OBJECT_ARRAY'
 export type RuleOperator = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains' | 'like' | 'empty' | 'notEmpty'
 export type RuleMathOperator = 'add' | 'subtract' | 'multiply' | 'divide' | 'modulo'
@@ -26,7 +28,8 @@ export interface RuleBinding {
   source: 'param' | 'field' | 'list'
   key: string
   type: RuleValueType
-  format: 'plain' | 'money' | 'date'
+  format: 'plain' | 'money' | 'date' | 'text_slice'
+  slice?: TemplateTextSlice
   decimals: number
   datePattern?: string
   fallback: string

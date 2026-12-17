@@ -42,6 +42,7 @@ import TemplateRuleNodeDialog from './components/TemplateRuleNodeDialog.vue'
 import type { CanvasRuleNode, RuleMessageList, RuleTemplateDraft, RuleTemplatePreview, TemplateRuleGroup } from '../../types/template-rule'
 import { collectRuleDraft, importRuleDraftToCanvas, isRuleNode, parseCanvasRuleNode, readRuleNode, RULE_GROUP, RULE_FALLBACK, RULE_LIST, RULE_VERSION, updateRuleLabels } from './blockly/ruleCanvas'
 import { DEFAULT_DATE_PATTERN, parseRuleDraft, ruleSummary, validateDraft } from './rules/engine'
+import { isTextSliceConfig, TEXT_SLICE_BLOCK, TEXT_SLICE_VALUE_PORT } from './textSlice'
 import {
   rebindSceneParamBlocks,
   registerTemplateBlocks,
@@ -642,6 +643,13 @@ const parseRuleContent = (
   } else if (
     isRecordValue(parsed) &&
     isRecordValue(parsed.workspace) &&
+    isRecordValue(parsed.workspace.ruleTemplate) &&
+    parsed.workspace.ruleTemplate.editorType === 'RULE_VERSIONS'
+  ) {
+    parsed = parsed.workspace.ruleTemplate
+  } else if (
+    isRecordValue(parsed) &&
+    isRecordValue(parsed.workspace) &&
     parsed.workspace.editorType === 'RULE_VERSIONS'
   ) {
     parsed = parsed.workspace
@@ -713,7 +721,15 @@ const buildLinkedNodeOrder = (links: TemplateNodeLink[]) => {
     )
   })
   const blockIds = new Set(blocks.map((block) => block.id))
-  const renderableBlocks = blocks.filter(isRenderableEntryBlock)
+  // 截取输入参与求值，分支内的截取积木由分支入口渲染。
+  const sliceDependencyIds = new Set(links.flatMap((link) => {
+    if (blockById.get(link.targetId)?.type !== TEXT_SLICE_BLOCK) return []
+    if (link.targetPort === TEXT_SLICE_VALUE_PORT) return [link.sourceId]
+    return ['then', 'else', 'body'].includes(link.sourcePort ?? '') ? [link.targetId] : []
+  }))
+  const renderableBlocks = blocks.filter((block) =>
+    isRenderableEntryBlock(block) && !sliceDependencyIds.has(block.id),
+  )
   const renderableBlockIds = new Set(renderableBlocks.map((block) => block.id))
   const sourceIds = new Set(sequenceLinks.map((link) => link.sourceId))
   const targetIds = new Set(sequenceLinks.map((link) => link.targetId))
@@ -1181,7 +1197,39 @@ const validateTemplateLinks = (links: TemplateNodeLink[]) => [
   ...validateTemplateBranchLinks(links),
   ...validateBinaryExpressionLinks(links),
   ...validateTemplateLoopLinks(links),
+  ...validateTextSliceLinks(links),
 ]
+
+const validateTextSliceLinks = (links: TemplateNodeLink[]) => {
+  const blocks = workspace?.getAllBlocks(false) ?? []
+  const blockById = new Map(blocks.map((block) => [block.id, block]))
+  const errors = new Set<string>()
+
+  for (const block of blocks) {
+    if (block.type !== TEXT_SLICE_BLOCK) continue
+
+    const valueLink = links.find((link) =>
+      link.targetId === block.id && link.targetPort === TEXT_SLICE_VALUE_PORT,
+    )
+    const nestedValue = block.getInputTargetBlock(TEXT_SLICE_VALUE_PORT)
+    const value = valueLink ? blockById.get(valueLink.sourceId) : nestedValue ?? undefined
+    if (valueLink && nestedValue) {
+      errors.add('截取文本只能连接一个待截取值')
+    } else if (!hasBlockOutputCheck(value, 'String') && !hasBlockOutputCheck(value, 'Number')) {
+      errors.add('截取文本需要连接文本或数值')
+    }
+
+    if (!isTextSliceConfig({
+      direction: block.getFieldValue('direction'),
+      start: block.getFieldValue('start'),
+      length: block.getFieldValue('length'),
+    })) {
+      errors.add('请检查截取方向，起始位置和截取位数须为正整数')
+    }
+  }
+
+  return [...errors]
+}
 
 const rewriteMathOperandPrefixLinks = (links: TemplateNodeLink[]) => {
   if (!workspace) {
@@ -1292,6 +1340,37 @@ const rewriteLoopCollectionPrefixLinks = (links: TemplateNodeLink[]) => {
   return nextLinks
 }
 
+const rewriteTextSliceOperandPrefixLinks = (links: TemplateNodeLink[]) => {
+  const sliceIds = new Set(workspace?.getAllBlocks(false)
+    .filter((block) => block.type === TEXT_SLICE_BLOCK)
+    .map((block) => block.id))
+  const sliceByValueId = new Map<string, string>()
+
+  for (const link of links) {
+    if (link.targetPort === TEXT_SLICE_VALUE_PORT && sliceIds.has(link.targetId)) {
+      sliceByValueId.set(link.sourceId, link.targetId)
+    }
+  }
+  if (!sliceByValueId.size) return links
+
+  return links.map((link) => {
+    if ((link.targetPort ?? 'input') !== 'input' || !sliceByValueId.has(link.targetId)) {
+      return link
+    }
+
+    // 前置正文贯穿截取链，待截取值仍通过 VALUE 单独求值。
+    const visited = new Set([link.sourceId])
+    let targetId = link.targetId
+    let sliceId = sliceByValueId.get(targetId)
+    while (sliceId && !visited.has(sliceId)) {
+      visited.add(sliceId)
+      targetId = sliceId
+      sliceId = sliceByValueId.get(targetId)
+    }
+    return sliceId ? link : { ...link, targetId, targetPort: 'input' }
+  })
+}
+
 const rewriteIfPrefixLinksForRendering = (links: TemplateNodeLink[]) => {
   if (!workspace) {
     return links
@@ -1348,12 +1427,18 @@ const saveWorkspaceWithLinks = () => {
 
   const savedWorkspace = saveTemplateWorkspace(workspace)
   const rawLinks = connectionOverlay?.getLinks() ?? []
+  if (!rawLinks.length && workspace.getAllBlocks(false).some((block) =>
+    block.type === TEXT_SLICE_BLOCK && block.getInputTargetBlock(TEXT_SLICE_VALUE_PORT),
+  )) {
+    return savedWorkspace
+  }
   const mathNormalizedLinks = rewriteMathOperandPrefixLinks(rawLinks)
   const {
     workspaceState,
     links: autoLinks,
   } = buildWorkspaceWithAutoLoopItems(savedWorkspace, mathNormalizedLinks)
-  const links = rewriteLoopCollectionPrefixLinks(autoLinks)
+  const uiLinks = rewriteLoopCollectionPrefixLinks(autoLinks)
+  const links = rewriteTextSliceOperandPrefixLinks(uiLinks)
   const renderingLinks = rewriteIfPrefixLinksForRendering(links)
   const nodeOrder = buildLinkedNodeOrder(links)
   const shouldSaveGraphMetadata = links.some(isGraphLink)
@@ -1364,7 +1449,7 @@ const saveWorkspaceWithLinks = () => {
   const nextWorkspace: BlocklyWorkspaceState = {
     ...workspaceState,
     [TEMPLATE_NODE_MODE_KEY]: TEMPLATE_LINKED_NODE_MODE,
-    [TEMPLATE_UI_LINKS_KEY]: links,
+    [TEMPLATE_UI_LINKS_KEY]: uiLinks,
     [TEMPLATE_ENTRY_BLOCK_ID_KEY]: nodeOrder[0] ?? '',
     [TEMPLATE_NODE_ORDER_KEY]: nodeOrder,
   }
@@ -2541,7 +2626,9 @@ watch(previewValues, () => {
                 <strong v-if="ruleMatch?.skipSend">本次结果：不发送</strong>
                 <strong v-else-if="ruleMatch?.matchedName">命中模板：{{ ruleMatch.matchedName }}</strong>
                 <span>{{ ruleMatch?.skipSend ? '处理结果：' : '渲染结果：' }}</span>
-                <p>{{ ruleMatch?.skipSend ? '所有条件分支均未命中，已按默认设置跳过发送。' : previewResult?.renderedContent || '暂无预览结果' }}</p>
+                <p v-if="ruleMatch?.skipSend">所有条件分支均未命中，已按默认设置跳过发送。</p>
+                <p v-else-if="previewResult">{{ previewResult.renderedContent || '渲染结果为空' }}</p>
+                <p v-else>暂无预览结果</p>
               </div>
             </div>
           </section>
@@ -3059,6 +3146,11 @@ watch(previewValues, () => {
     filter: none !important;
   }
 
+  // Zelos 把选中轮廓放在字段上方，透明轮廓也会拦截点击。
+  :deep(.blocklyBlock > .blocklyPathSelected) {
+    pointer-events: none;
+  }
+
   :deep(.template-block-card) {
     fill: #ffffff;
     stroke: var(--template-block-border, #64748b);
@@ -3138,7 +3230,8 @@ watch(previewValues, () => {
   }
 
   :deep(.message_content.blocklyBlock),
-  :deep(.text_join.blocklyBlock) {
+  :deep(.text_join.blocklyBlock),
+  :deep(.text_slice.blocklyBlock) {
     --template-block-colour: #3f7bf3;
   }
 
@@ -3244,6 +3337,13 @@ watch(previewValues, () => {
   background: #ffffff !important;
   outline: none;
   font: 500 13px/1.5 "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+
+:global(.blocklyWidgetDiv .blocklyHtmlInput.template-slice-number-input) {
+  width: 100%;
+  min-width: 0;
+  padding-inline: 1px;
+  text-align: center;
 }
 
 :global(.blocklyWidgetDiv .template-block-textarea) {

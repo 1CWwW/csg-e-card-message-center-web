@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import type { TemplateToolboxParam } from '../../../types/template'
 import type { RuleBinding, RuleMessageContent, RuleMessageList, RuleValueType } from '../../../types/template-rule'
 import { createCalculation, DEFAULT_DATE_PATTERN, makeBinding, mathOperatorLabels, typeLabels } from '../rules/engine'
+import { DEFAULT_TEXT_SLICE, isTextSliceType, textSliceDirections } from '../textSlice'
 import TemplateRuleReference from './TemplateRuleReference.vue'
 const model = defineModel<RuleMessageContent>({ required: true })
 const props = defineProps<{ params: TemplateToolboxParam[]; lists?: RuleMessageList[]; fields?: boolean }>()
@@ -53,8 +54,20 @@ watch(
 )
 const updateFieldType = (binding: RuleBinding, type: RuleValueType) => {
   binding.type = type
-  if ((binding.format === 'money' && type !== 'NUMBER') || (binding.format === 'date' && type !== 'TIME')) binding.format = 'plain'
+  if (
+    (binding.format === 'money' && type !== 'NUMBER') ||
+    (binding.format === 'date' && type !== 'TIME') ||
+    (binding.format === 'text_slice' && !isTextSliceType(type))
+  ) updateFormat(binding, 'plain')
   if (type !== 'NUMBER') binding.calculations = []
+}
+const updateFormat = (binding: RuleBinding, format: RuleBinding['format']) => {
+  binding.format = format
+  if (format === 'text_slice') {
+    binding.slice ??= { ...DEFAULT_TEXT_SLICE }
+  } else {
+    delete binding.slice
+  }
 }
 const insert = (source: 'param' | 'field' | 'list') => {
   const p = props.params.find(p => p.paramId === parameter.value)
@@ -94,12 +107,34 @@ const remove = (index: number) => {
         <div v-for="(binding, index) in model.bindings" :key="binding.token" class="rule-content__binding-card">
           <div class="rule-content__binding-row">
             <div class="rule-content__binding-name"><strong :title="'{{' + binding.token + '}}'">{{ '\u007b\u007b' + binding.token + '\u007d\u007d' }}</strong><el-select v-if="binding.source === 'field'" class="rule-content__binding-type" size="small" :model-value="binding.type" aria-label="字段类型" @change="updateFieldType(binding, $event)"><el-option v-for="(label, type) in typeLabels" v-show="!type.endsWith('_ARRAY')" :key="type" :value="type" :label="label" /></el-select><span v-else>{{ typeLabels[binding.type] }}</span></div>
-            <el-select v-model="binding.format" class="rule-content__binding-format" aria-label="输出格式"><el-option label="原样输出" value="plain" /><el-option v-if="binding.type === 'NUMBER'" label="金额" value="money" /><el-option v-if="binding.type === 'TIME'" label="日期时间" value="date" /></el-select>
+            <el-select :model-value="binding.format" class="rule-content__binding-format" aria-label="输出格式" @change="updateFormat(binding, $event)">
+              <el-option label="原样输出" value="plain" />
+              <el-option v-if="binding.type === 'NUMBER'" label="金额" value="money" />
+              <el-option v-if="binding.type === 'TIME'" label="日期时间" value="date" />
+              <el-option v-if="binding.source !== 'list' && isTextSliceType(binding.type)" label="截取文本" value="text_slice" />
+            </el-select>
             <el-input-number v-if="binding.format === 'money'" v-model="binding.decimals" class="rule-content__binding-value" aria-label="保留小数位数" :min="0" :max="8" :precision="0" :value-on-clear="2" />
             <el-input v-if="binding.format === 'date'" class="rule-content__binding-value" :model-value="binding.datePattern || DEFAULT_DATE_PATTERN" placeholder="日期格式" aria-label="日期格式" @update:model-value="binding.datePattern = String($event)" />
             <span v-if="binding.format === 'plain'" class="rule-content__binding-empty">无需设置</span>
+            <span v-if="binding.format === 'text_slice'" aria-hidden="true"></span>
             <el-input v-model="binding.fallback" class="rule-content__binding-default" placeholder="不填则留空" />
             <div class="rule-content__binding-actions"><el-button v-if="binding.type === 'NUMBER'" size="small" plain type="primary" @click="(binding.calculations ??= []).push(createCalculation())">计算</el-button><el-button :icon="Delete" text type="danger" :aria-label="`删除${binding.token}及引用`" @click="remove(index)" /></div>
+          </div>
+          <div v-if="binding.format === 'text_slice' && binding.slice" class="rule-content__slice">
+            <label>
+              <span>截取方向</span>
+              <el-select v-model="binding.slice.direction" aria-label="截取方向">
+                <el-option v-for="(label, direction) in textSliceDirections" :key="direction" :label="label" :value="direction" />
+              </el-select>
+            </label>
+            <label>
+              <span>从第几位开始</span>
+              <el-input-number v-model="binding.slice.start" aria-label="起始位置" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :value-on-clear="1" />
+            </label>
+            <label>
+              <span>取几位</span>
+              <el-input-number v-model="binding.slice.length" aria-label="截取位数" :min="1" :max="Number.MAX_SAFE_INTEGER" :precision="0" :value-on-clear="1" />
+            </label>
           </div>
           <div v-if="binding.calculations?.length" class="rule-content__calculations">
             <div class="rule-content__calculations-title"><strong>计算步骤</strong><span>按顺序计算，结果用于正文输出</span></div>
@@ -122,6 +157,24 @@ const remove = (index: number) => {
   &__binding-name { display: flex; min-width: 0; align-items: center; gap: 7px; strong { overflow: hidden; color: #2f3b4f; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; } > span { padding: 1px 6px; flex-shrink: 0; border-radius: 4px; background: #eef2f7; color: #7b8798; font-size: 11px; } }
   &__binding-type { width: 78px; flex-shrink: 0; }
   &__binding-format, &__binding-value, &__binding-default { width: 100%; }
+  &__slice {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    align-items: center;
+    padding: 2px 14px 12px;
+
+    label {
+      display: flex;
+      gap: 7px;
+      align-items: center;
+      color: #64748b;
+      font-size: 12px;
+    }
+
+    .el-select { width: 90px; }
+    .el-input-number { width: 112px; }
+  }
   &__binding-empty { display: flex; box-sizing: border-box; height: 32px; align-items: center; padding: 0 10px; border-radius: 6px; background: #f5f7fa; color: #a0a8b5; font-size: 12px; }
   &__binding-actions { display: flex; align-items: center; justify-content: flex-end; gap: 3px; .el-button { margin: 0; } }
   &__calculations { padding: 10px 14px 12px; border-top: 1px dashed #cfdbea; background: #f7faff; }

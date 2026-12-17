@@ -2,6 +2,7 @@ import * as Blockly from 'blockly'
 import 'blockly/blocks'
 import * as zhHans from 'blockly/msg/zh-hans'
 import type { TemplateToolboxData } from '../../../types/template'
+import { DEFAULT_TEXT_SLICE, TEXT_SLICE_BLOCK, TEXT_SLICE_VALUE_PORT, textSliceDirections } from '../textSlice'
 import { registerRuleCanvasBlocks } from './ruleCanvas'
 
 interface SceneParamExtraState {
@@ -48,6 +49,22 @@ interface OperationBlock extends Blockly.Block {
 }
 
 type TemplateFieldValidator = Blockly.FieldTextInputValidator | undefined
+
+class TextSliceNumberField extends Blockly.FieldNumber {
+  constructor(value: number) {
+    super(value, 1, Number.MAX_SAFE_INTEGER, 1)
+  }
+
+  protected override updateSize_() {
+    super.updateSize_(2)
+  }
+
+  protected override widgetCreate_() {
+    const input = super.widgetCreate_()
+    input.classList.add('template-slice-number-input')
+    return input
+  }
+}
 
 class TemplateTextInput extends Blockly.FieldTextInput {
   private underline: SVGLineElement | null = null
@@ -97,9 +114,13 @@ class TemplateTextInput extends Blockly.FieldTextInput {
     this.updatePlaceholderClass()
   }
 
+  protected get minimumWidth(): number {
+    return this.placeholder ? 118 : 42
+  }
+
   override getSize() {
     const size = super.getSize()
-    size.width = Math.min(176, Math.max(size.width, this.placeholder ? 118 : 42))
+    size.width = Math.min(176, Math.max(size.width, this.minimumWidth))
     this.underline?.setAttribute('x2', String(Math.max(12, size.width - 2)))
     return size
   }
@@ -145,6 +166,14 @@ class TemplateTextInput extends Blockly.FieldTextInput {
 }
 
 class TemplateMultilineTextInput extends TemplateTextInput {
+  protected override get minimumWidth() {
+    return 30
+  }
+
+  protected override updateSize_() {
+    super.updateSize_(3)
+  }
+
   protected override getDisplayText_() {
     const value = this.getValue() ?? ''
     return value
@@ -324,6 +353,25 @@ export const registerTemplateBlocks = () => {
       this.setInputsInline(true)
       this.setStyle('text_blocks')
       this.setTooltip('输入固定文本，并可连接参数或格式化结果继续拼接')
+    },
+  }
+
+  Blockly.Blocks[TEXT_SLICE_BLOCK] = {
+    init(this: Blockly.Block) {
+      this.appendValueInput(TEXT_SLICE_VALUE_PORT)
+        .setCheck(['String', 'Number'])
+        .appendField('截取')
+        .appendField(new Blockly.FieldDropdown(Object.entries(textSliceDirections).map(([value, label]) => [label, value])), 'direction')
+        .appendField('第')
+        .appendField(new TextSliceNumberField(DEFAULT_TEXT_SLICE.start), 'start')
+        .appendField('位取')
+        .appendField(new TextSliceNumberField(DEFAULT_TEXT_SLICE.length), 'length')
+        .appendField('位', 'END_LABEL')
+      this.setFieldValue(DEFAULT_TEXT_SLICE.direction, 'direction')
+      this.setInputsInline(true)
+      this.setOutput(true, 'String')
+      this.setStyle('text_blocks')
+      this.setTooltip('连接文本或数值。位置从第 1 位算起，截取结果保持原文顺序。')
     },
   }
 

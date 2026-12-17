@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { TemplateToolboxData, TemplateToolboxParam } from '../../../types/template'
+import { TEXT_SLICE_BLOCK } from '../textSlice'
 
 export interface TemplateToolboxBlockState {
   type: string
@@ -121,6 +122,14 @@ const groups = computed<ToolboxGroup[]>(() => [
         colour: '#3f7bf3',
         tagClass: 'is-text',
         state: { type: 'text_join', fields: { TEXT: '' } },
+      },
+      {
+        key: TEXT_SLICE_BLOCK,
+        label: '截取文本',
+        tag: '按位置和长度',
+        colour: '#3f7bf3',
+        tagClass: 'is-text',
+        state: { type: TEXT_SLICE_BLOCK },
       },
     ],
   },

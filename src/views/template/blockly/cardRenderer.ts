@@ -1,4 +1,5 @@
 import * as Blockly from 'blockly'
+import { TEXT_SLICE_BLOCK, TEXT_SLICE_VALUE_PORT } from '../textSlice'
 
 const RENDERER_NAME = 'templateCardRenderer'
 
@@ -19,9 +20,27 @@ class TemplateCardConstants extends Blockly.zelos.ConstantProvider {
   }
 }
 
+class TextSliceRenderInfo extends Blockly.zelos.RenderInfo {
+  override addInput_(input: Blockly.Input, row: Blockly.blockRendering.Row) {
+    super.addInput_(input, row)
+    if (input.name !== TEXT_SLICE_VALUE_PORT || input.connection?.isConnected()) return
+
+    const slot = row.elements[row.elements.length - 1]
+    if (slot && Blockly.blockRendering.Types.isInlineInput(slot)) {
+      slot.width -= this.constants_.EMPTY_INLINE_INPUT_PADDING - this.constants_.SMALL_PADDING
+    }
+  }
+}
+
 class TemplateCardRenderer extends Blockly.zelos.Renderer {
   protected override makeConstants_() {
     return new TemplateCardConstants()
+  }
+
+  protected override makeRenderInfo_(block: Blockly.BlockSvg) {
+    return block.type === TEXT_SLICE_BLOCK
+      ? new TextSliceRenderInfo(this, block)
+      : super.makeRenderInfo_(block)
   }
 }
 
